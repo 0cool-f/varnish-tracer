@@ -77,7 +77,8 @@ impl Child {
         self.pidfd.is_some()
     }
 
-    /// Fails with ESRCH once the child has exited.
+    /// Fails with ESRCH once the child has exited; a `pidfd_send_signal` refused with ENOSYS or EPERM, as by a seccomp
+    /// filter, falls back to `kill(2)` while the child is unreaped.
     pub fn signal(&self, signal: i32) -> io::Result<()> {
         if let Some(fd) = &self.pidfd {
             // SAFETY: the descriptor is valid for the lifetime of `self`; a null siginfo is allowed.
@@ -94,7 +95,7 @@ impl Child {
                 return Ok(());
             }
             let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::ENOSYS) {
+            if !matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) {
                 return Err(err);
             }
         }
