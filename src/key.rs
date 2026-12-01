@@ -11,9 +11,10 @@ const KEY_LEN: usize = 32;
 pub struct Key(String);
 
 impl Key {
-    /// Accepts the key with optional trailing whitespace, such as the newline of an editor or `echo`.
+    /// Accepts the key with optional trailing ASCII whitespace, such as the newline of an editor or `echo`;
+    /// `tracer.vcl` strips the same characters.
     pub fn parse(text: &str) -> Result<Key, String> {
-        let key = text.trim_end();
+        let key = text.trim_end_matches(|c: char| c.is_ascii_whitespace());
         let valid =
             key.len() == KEY_LEN && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         if valid {
@@ -70,6 +71,8 @@ mod tests {
             &format!("{}g", &KEY[1..]),
             &format!("{}\n{}", &KEY[..16], &KEY[16..]),
             "0123456789abcdef0123456789abcde\u{e9}",
+            &format!("{KEY}\u{a0}"),
+            &format!("{KEY}\u{85}"),
         ] {
             assert!(Key::parse(bad).is_err(), "{bad:?}");
         }
