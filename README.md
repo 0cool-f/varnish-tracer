@@ -140,6 +140,8 @@ sub vcl_deliver {
 
 Requests that should never become spans, such as health checks, must return before these calls. `X-Tracer-Reason` and `X-Tracer-Late` are removed from client requests like the other `X-Tracer-*` headers and never reach a backend; set them before `call tracer_deliver`. Late sampling is not rate limited: a condition that can match most requests, such as every 5xx during an outage, needs a limit of its own, for example with `vsthrottle`.
 
+While it starts a span, `tracer.vcl` holds up to four request header lines more than the client sent (`X-Tracer-Id`, `X-Tracer-Span`, `X-Tracer-Parent` and `traceparent`). A header beyond `http_max_hdr` (default 64, of which the request line takes five) is dropped, counted in `MAIN.losthdr` and marks the workspace as overflowed, so the VCL fails with `503 VCL failed` at its next allocation; raise the limit where clients or a CDN send close to that many headers, for example `-p http_max_hdr=128`.
+
 ### `varnish-tracer`
 
 A single static binary that:
