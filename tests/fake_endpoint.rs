@@ -425,6 +425,11 @@ fn sigterm_with_a_hanging_endpoint_exits_within_the_grace_period() {
         run.counter("dropped_export"),
     );
     assert_eq!(exported, 0);
+    assert!(
+        run.stderr.contains(" last_export=never\n"),
+        "{}",
+        run.stderr
+    );
     assert_eq!(queue + export, 200, "{}", run.stderr);
     assert!(export >= 11, "{}", run.stderr);
 }
@@ -484,6 +489,13 @@ fn varnishncsa_stderr_is_forwarded_and_overruns_counted() {
     assert!(run.stderr.contains("varnishncsa: other"));
     assert_eq!(run.counter("vsl_overruns"), 1);
     assert_eq!(run.counter("exported"), 1);
+    let last = run.stderr.rsplit(" last_export=").next().unwrap();
+    let last = last.lines().next().unwrap();
+    assert!(
+        last.len() == 20 && last.starts_with("20") && last.ends_with('Z'),
+        "{}",
+        run.stderr
+    );
 }
 
 fn span_names(body: &[u8]) -> Vec<(String, i32)> {
