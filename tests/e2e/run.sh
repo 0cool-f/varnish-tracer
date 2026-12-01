@@ -214,6 +214,14 @@ else
   failures=$((failures + 1))
 fi
 
+timing=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/timing" | tr -d '\r' | sed -n 's/^[Ss]erver-[Tt]iming: //p')
+if [ "$timing" = "dt-x;dur=1, db;dur=5" ]; then
+  echo "ok   cacheable responses lose only the Dynatrace Server-Timing entries"
+else
+  echo "FAIL cacheable responses lose only the Dynatrace Server-Timing entries: got '$timing'"
+  failures=$((failures + 1))
+fi
+
 # SIGHUP makes both varnishncsa exit with code 0, as a log rotation script signalling every varnishncsa does
 $docker exec "$p-tracer" pkill -HUP varnishncsa
 barrier hup && echo "ok   spans resume after varnishncsa exits on SIGHUP"

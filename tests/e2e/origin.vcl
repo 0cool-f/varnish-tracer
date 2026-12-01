@@ -20,6 +20,9 @@ sub vcl_recv {
 sub vcl_synth {
   set resp.http.Content-Type = "text/html";
   set resp.http.Cache-Control = "max-age=60";
+  if (req.url ~ "^/timing") {
+    set resp.http.Server-Timing = {"dtRpid;desc="7", dt-x;dur=1, db;dur=5"};
+  }
   if (req.url ~ "^/esibad") {
     set resp.body = {"<p>top</p><esi:include src="/status/503-frag"/>"};
   } else if (req.url ~ "^/esi") {

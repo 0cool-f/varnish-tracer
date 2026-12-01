@@ -203,7 +203,7 @@ sub vcl_backend_response {
     unset beresp.http.traceresponse;
     if (beresp.http.Server-Timing ~ "(?i)(^|,)\s*dt") {
       std.collect(beresp.http.Server-Timing);
-      set beresp.http.Server-Timing = regsub(regsuball(beresp.http.Server-Timing, "(?i)(^|,)\s*dt[a-z]*(;[^,]*)?", ""), "^\s*,\s*", "");
+      set beresp.http.Server-Timing = regsub(regsuball(beresp.http.Server-Timing, "(?i)(^|,)\s*dt[a-z]*(?=\s*(;|,|$))(;[^,]*)?", ""), "^\s*,\s*", "");
       if (beresp.http.Server-Timing !~ "\S") {
         unset beresp.http.Server-Timing;
       }
