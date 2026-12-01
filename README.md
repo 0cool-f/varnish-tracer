@@ -265,7 +265,7 @@ Every option can be set as a flag or through its environment variable, except `-
 | `--key-file` | `VARNISH_TRACER_KEY_FILE` | `/etc/varnish/tracer.key` | file with the shared log key, 32 lowercase hex characters; not read with `--stdin` |
 | `-n`, `--instance` | `VARNISH_TRACER_INSTANCE` | `/var/lib/varnish/varnishd` | Varnish working directory, passed to `varnishncsa -n` |
 | `--varnishncsa` | `VARNISH_TRACER_VARNISHNCSA` | `varnishncsa` | path of the `varnishncsa` binary |
-| `--stdin` | | off | read `varnishncsa` JSON lines from stdin instead of starting it; EOF flushes and exits 0, signals use their default action |
+| `--stdin` | | off | read `varnishncsa` JSON lines from stdin instead of starting it; EOF flushes with the usual retries, so an unreachable receiver delays the exit, and exits 0; signals use their default action |
 | `--include-query` | `VARNISH_TRACER_INCLUDE_QUERY` | off | add `url.query`; query strings may carry personal data |
 | `--dry-run` | `VARNISH_TRACER_DRY_RUN` | off | print each span as one JSON line on stdout instead of exporting it; no HTTP request is made |
 | `--metrics-listen` | `VARNISH_TRACER_METRICS_LISTEN` | off | `ADDR:PORT` of the Prometheus endpoint, e.g. `127.0.0.1:9132`; a bind failure is a startup error |

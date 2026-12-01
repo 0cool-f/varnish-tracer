@@ -252,6 +252,20 @@ fn retry_after_replaces_the_fixed_backoff() {
 }
 
 #[test]
+fn no_pause_follows_the_last_attempt() {
+    let fake = serve(|_| http("429 Too Many Requests", &["Retry-After: 1"], b"slow down"));
+    let run = run_stdin(&["--endpoint", &fake.url()], &[], &lines(1));
+    assert_eq!(fake.count(), 4);
+    assert_eq!(run.counter("dropped_export"), 1);
+    // Three pauses of one second between the four attempts, none after the last
+    assert!(
+        run.elapsed < Duration::from_millis(3800),
+        "{:?}",
+        run.elapsed
+    );
+}
+
+#[test]
 fn partial_success_counts_rejected_spans_as_dropped() {
     let fake = serve(|_| http("200 OK", &[], &response(2, "bad\nspan\x1b[31m")));
     let run = run_stdin(&["--endpoint", &fake.url()], &[], &lines(3));

@@ -353,6 +353,10 @@ impl Sink<'_> {
                 Outcome::Fatal => break,
                 Outcome::Retry(after) => after.or(BACKOFFS.get(attempt).copied()),
             };
+            // No pause after the last attempt, even when the receiver asked for one
+            if attempt == BACKOFFS.len() {
+                break;
+            }
             let Some(delay) = delay.filter(|_| self.shutdown.get().is_none()) else {
                 break;
             };
