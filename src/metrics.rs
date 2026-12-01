@@ -5,13 +5,15 @@ use crate::red::Red;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 /// Largest request head that is read; anything longer is answered as not found.
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 /// Total time a client gets to send its request line.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
+/// Connections served at once; further ones are closed unanswered until one finishes.
+const MAX_CONNECTIONS: usize = 4;
 
 /// The metrics in the Prometheus text exposition format.
 pub fn render(c: &Counters, red: Option<&Red>) -> String {
@@ -126,11 +128,30 @@ fn handle(mut stream: TcpStream, counters: &Counters, red: Option<&Red>) {
     let _ = stream.write_all(&reply);
 }
 
-/// Serves requests one at a time on a detached thread.
+/// One of the `MAX_CONNECTIONS` places, given back when dropped.
+struct Permit(Arc<AtomicUsize>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Accepts on a detached thread and serves each connection on a thread of its own, so a silent client delays nobody.
 pub fn spawn(listener: TcpListener, counters: Arc<Counters>, red: Option<Arc<Red>>) {
+    let active = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            handle(stream, &counters, red.as_deref());
+            let permit = Permit(active.clone());
+            if active.fetch_add(1, Relaxed) >= MAX_CONNECTIONS {
+                continue;
+            }
+            let (counters, red) = (counters.clone(), red.clone());
+            // A failed spawn drops the closure, closing the stream and giving the permit back
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _permit = permit;
+                handle(stream, &counters, red.as_deref());
+            });
         }
     });
 }

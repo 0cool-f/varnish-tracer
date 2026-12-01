@@ -173,7 +173,7 @@ Dry run: with `--dry-run` nothing is exported and no HTTP request is made; each 
 
 `trace_id`, `span_id` and `parent_span_id` are hex (the parent is an empty string for a root span), the times are unix nanoseconds as JSON numbers, `kind` is `SERVER` or `CLIENT`, `attributes` maps the attribute names to their values and `status` is `null` or `{"code":"ERROR"}`.
 
-Metrics: with `--metrics-listen ADDR:PORT` a small HTTP server runs on its own thread and answers `GET /metrics` with the Prometheus text format; every other method and path gets a 404. It reads the request head within 2 s and at most 8 KiB, handles one connection at a time, and only reads the counters, so it can never slow the pipeline down. There is no authentication or TLS: bind it to a loopback or a private address.
+Metrics: with `--metrics-listen ADDR:PORT` a small HTTP server runs on its own thread and answers `GET /metrics` with the Prometheus text format; every other method and path gets a 404. It reads the request head within 2 s and at most 8 KiB, serves up to four connections at once, each on its own thread so a silent client delays no other one, closes further ones unanswered, and only reads the counters, so it can never slow the pipeline down. There is no authentication or TLS: bind it to a loopback or a private address.
 
 Request metrics: with `--red-metrics` a second `varnishncsa` prints one short line (status, handling, time to first byte) for every client transaction, sampled or not, ESI subrequests excluded, and the endpoint adds:
 

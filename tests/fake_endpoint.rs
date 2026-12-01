@@ -716,7 +716,23 @@ fn metrics_endpoint_serves_counters_and_404s_everything_else() {
     let _silent = TcpStream::connect(&addr).unwrap();
     let started = Instant::now();
     assert_eq!(fetch(&addr, get).0, "HTTP/1.1 200 OK");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    // Four silent clients take every place: a fifth connection is closed unanswered until they leave
+    let silent: Vec<_> = (0..3).map(|_| TcpStream::connect(&addr).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(200));
+    let mut over = TcpStream::connect(&addr).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut buf = [0u8; 1];
+    assert!(
+        matches!(over.read(&mut buf), Ok(0)),
+        "fifth connection not closed"
+    );
+    drop((_silent, silent));
+    wait_for("a free place", || fetch(&addr, get).0 == "HTTP/1.1 200 OK");
     terminate(&child);
     let run = finish(child);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
