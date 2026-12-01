@@ -123,8 +123,8 @@ pub fn spawn(binary: &str, instance: &str) -> io::Result<Child> {
         .spawn()
 }
 
-/// Counts lines until EOF or a read error.
-pub fn pump(mut reader: impl BufRead, red: &Red) {
+/// Counts lines until EOF or a read error; true when it stopped at EOF.
+pub fn pump(mut reader: impl BufRead, red: &Red) -> bool {
     let mut line = Vec::new();
     loop {
         match ncsa::read_line(&mut reader, &mut line) {
@@ -132,10 +132,10 @@ pub fn pump(mut reader: impl BufRead, red: &Red) {
             Ok(Line::TooLong) => {
                 red.malformed.fetch_add(1, Relaxed);
             }
-            Ok(Line::Eof) => return,
+            Ok(Line::Eof) => return true,
             Err(err) => {
                 eprintln!("varnish-tracer: request reader error: {err}");
-                return;
+                return false;
             }
         }
     }

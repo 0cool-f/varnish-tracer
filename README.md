@@ -151,7 +151,7 @@ A single static binary that:
 3. turns each line into an OTLP span, a `SERVER` span for a client transaction and a `CLIENT` span for a backend transaction; invalid UTF-8 is replaced with U+FFFD, lines over 64 KiB are skipped and counted as `malformed`, records whose start timestamp is 0 are rejected, and so are backend records without a valid parent span id;
 4. buffers spans in a bounded queue and exports them in batches over OTLP/HTTP protobuf, gzip-compressed on request;
 5. drops spans instead of growing when the receiver is slow or down, and reports counters on stderr once a minute: `exported`, `dropped_queue`, `dropped_export`, `malformed` and `vsl_overruns`; the same counters are available as Prometheus metrics when `--metrics-listen` is set;
-6. exits when `varnishncsa` exits, so the container restart policy brings both back; `SIGTERM` stops `varnishncsa` (`SIGKILL` after 5 s), flushes the queue for at most 3 s without retries, counts what is left as `dropped_export` and exits cleanly. If the exporter is still busy 0.5 s after that deadline, the spans of its in-flight batch and everything still queued are counted as `dropped_export` before the final report, and the process exits anyway.
+6. starts `varnishncsa` again when it exits with code 0 after running at least 5 s without a stop being requested, as it does on `SIGHUP`, and counts it in `varnish_tracer_varnishncsa_restarts_total`; any other exit ends the process with a failure, so the container restart policy brings both back; `SIGTERM` stops `varnishncsa` (`SIGKILL` after 5 s), flushes the queue for at most 3 s without retries, counts what is left as `dropped_export` and exits cleanly. If the exporter is still busy 0.5 s after that deadline, the spans of its in-flight batch and everything still queued are counted as `dropped_export` before the final report, and the process exits anyway.
 
 `varnishncsa` is signalled through a pidfd opened right after it is spawned, so a recycled pid can never receive the signal; only a failing `pidfd_open` (a kernel without it, or a seccomp filter refusing it) makes the binary fall back to `kill(2)`, which is skipped once the child has been reaped.
 
@@ -183,7 +183,7 @@ Request metrics: with `--red-metrics` a second `varnishncsa` prints one short li
 | `varnish_tracer_request_ttfb_seconds` | histogram, buckets from 1 ms to 10 s | `handling` |
 | `varnish_tracer_requests_malformed_total` | counter | none |
 
-These are what `varnishstat` does not provide: status classes and latency. If that `varnishncsa` exits, the main one is stopped too and the process exits with a failure, as it does when the main one exits. Its stderr goes to the same output, and its overruns to the same `vsl_overruns` counter.
+These are what `varnishstat` does not provide: status classes and latency. It is started again under the same conditions as the main one; any other exit stops the main one too and the process exits with a failure. Its stderr goes to the same output, and its overruns to the same `vsl_overruns` counter.
 
 | Metric | Type | Meaning |
 |---|---|---|
@@ -192,6 +192,7 @@ These are what `varnishstat` does not provide: status classes and latency. If th
 | `varnish_tracer_spans_dropped_total{reason="export"}` | counter | spans dropped after a failed export, rejected by the receiver, or left over at the shutdown deadline |
 | `varnish_tracer_lines_malformed_total` | counter | `varnishncsa` lines that were too long or not a valid record |
 | `varnish_tracer_vsl_overruns_total` | counter | shared log overruns reported by `varnishncsa` |
+| `varnish_tracer_varnishncsa_restarts_total` | counter | times a `varnishncsa` was started again after exiting with code 0 |
 | `varnish_tracer_queue_spans` | gauge | spans waiting in the queue |
 | `varnish_tracer_up` | gauge | always 1 |
 

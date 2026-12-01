@@ -3,14 +3,28 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Time the child gets to exit after SIGTERM before it is killed.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The running child, set once after it is spawned.
-pub type Slot = Arc<OnceLock<Arc<Child>>>;
+/// The running child, replaced each time it is spawned again.
+#[derive(Clone, Default)]
+pub struct Slot(Arc<Mutex<Option<Arc<Child>>>>);
+
+impl Slot {
+    pub fn set(&self, child: Arc<Child>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
+    }
+
+    pub fn get(&self) -> Option<Arc<Child>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
 
 pub struct Child {
     pid: i32,
@@ -103,7 +117,6 @@ pub fn stop(slot: &Slot) {
         return;
     }
     let _ = child.signal(libc::SIGTERM);
-    let child = child.clone();
     std::thread::spawn(move || {
         let deadline = Instant::now() + STOP_TIMEOUT;
         while Instant::now() < deadline {
