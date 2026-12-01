@@ -50,6 +50,12 @@ pub fn render(c: &Counters, red: Option<&Red>) -> String {
         &[("", c.vsl_overruns.load(Relaxed))],
     );
     metric(
+        "varnish_tracer_varnishncsa_restarts_total",
+        "counter",
+        "Times a varnishncsa was started again after exiting with code 0.",
+        &[("", c.ncsa_restarts.load(Relaxed))],
+    );
+    metric(
         "varnish_tracer_queue_spans",
         "gauge",
         "Spans waiting in the export queue.",

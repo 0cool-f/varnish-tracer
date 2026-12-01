@@ -214,6 +214,21 @@ else
   failures=$((failures + 1))
 fi
 
+# SIGHUP makes both varnishncsa exit with code 0, as a log rotation script signalling every varnishncsa does
+$docker exec "$p-tracer" pkill -HUP varnishncsa
+barrier hup && echo "ok   spans resume after varnishncsa exits on SIGHUP"
+for _ in $(seq 50); do
+  [ "$(metric varnish_tracer_varnishncsa_restarts_total)" = 2 ] && break
+  sleep 0.2
+done
+if [ "$(metric varnish_tracer_varnishncsa_restarts_total)" = 2 ] &&
+  [ "$($docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$p-tracer")" = "true 0" ]; then
+  echo "ok   both varnishncsa are started again in the running tracer"
+else
+  echo "FAIL both varnishncsa are started again: restarts $(metric varnish_tracer_varnishncsa_restarts_total), tracer $($docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' "$p-tracer")"
+  failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
   exit 1

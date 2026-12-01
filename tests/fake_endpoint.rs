@@ -697,6 +697,67 @@ fn metrics_endpoint_serves_counters_and_404s_everything_else() {
 }
 
 #[test]
+fn varnishncsa_exiting_with_code_0_is_started_again() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    for side in ["main", "red"] {
+        let _ = std::fs::remove_file(dir.join(format!("ncsa-restart-{side}")));
+    }
+    // The first run of each varnishncsa exits with code 0 after the minimum uptime, the second keeps running
+    let body = format!(
+        "case \" $* \" in *\" -j \"*) side=main;; *) side=red;; esac\n\
+         state='{}/ncsa-restart-'$side\n\
+         echo '{LINE}'\n\
+         [ -e \"$state\" ] && exec sleep 60\n\
+         touch \"$state\"; sleep 6; exit 0",
+        dir.display()
+    );
+    let script = fake_ncsa("ncsa-restart.sh", &body);
+    let fake = serve(|_| http("200 OK", &[], b""));
+    let addr = format!("127.0.0.1:{}", free_port());
+    let child = spawn_tracer(
+        &script,
+        &[
+            "--endpoint",
+            &fake.url(),
+            "--batch-size",
+            "1",
+            "--metrics-listen",
+            &addr,
+            "--red-metrics",
+        ],
+    );
+    wait_for("the listener", || TcpStream::connect(&addr).is_ok());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fetch(&addr, "GET /metrics HTTP/1.1\r\n\r\n")
+        .1
+        .contains("varnish_tracer_varnishncsa_restarts_total 2\n")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the restarts"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    wait_for("the second export", || fake.count() == 2);
+    terminate(&child);
+    let run = finish(child);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("varnish-tracer: varnishncsa exited with code 0, starting it again"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("request varnishncsa exited with code 0, starting it again"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.counter("exported"), 2, "{}", run.stderr);
+}
+
+#[test]
 fn metrics_listener_problems_exit_with_2() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_addr = taken.local_addr().unwrap().to_string();

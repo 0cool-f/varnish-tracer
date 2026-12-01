@@ -39,6 +39,8 @@ pub struct Counters {
     pub dropped_export: AtomicU64,
     pub malformed: AtomicU64,
     pub vsl_overruns: AtomicU64,
+    /// Times a `varnishncsa` was started again after exiting with code 0.
+    pub ncsa_restarts: AtomicU64,
     /// Spans in the queue: incremented before a send and decremented when the exporter receives one.
     pub queued: AtomicU64,
     /// Spans the exporter owns, in the batch being built or sent, until their outcome is counted.

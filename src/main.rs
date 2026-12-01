@@ -16,13 +16,16 @@ use exporter::{Counters, SHUTDOWN_GRACE, Shutdown};
 use ncsa::Line;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::net::TcpListener;
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, channel, sync_channel};
 use std::time::{Duration, Instant};
+
+/// A `varnishncsa` that exits with code 0 after running this long is started again; an earlier exit ends the process.
+const RESTART_MIN_UPTIME: Duration = Duration::from_secs(5);
 
 /// Everything the configuration can get wrong, checked before anything starts.
 struct Settings {
@@ -110,52 +113,68 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let child = Arc::new(child::Child::new(spawned.id()));
-        let _ = slot.set(child.clone());
-        if shutdown.get().is_some() {
-            child::stop(&slot);
-        }
+        let mut started = Instant::now();
         let stopping = Arc::new(AtomicBool::new(false));
+        let mut child = track(&spawned, &slot, &shutdown, &stopping);
         let red_thread = match settings.red {
             None => None,
-            Some(red) => match red::spawn(&cli.varnishncsa, &cli.instance) {
-                Ok(spawned) => Some(start_red(
-                    spawned,
+            Some(red) => {
+                let (binary, instance) = (cli.varnishncsa.clone(), cli.instance.clone());
+                match start_red(
+                    move || red::spawn(&binary, &instance),
                     red,
                     &red_slot,
                     stopping.clone(),
                     shutdown.clone(),
                     slot.clone(),
                     counters.clone(),
-                )),
-                Err(err) => {
-                    eprintln!("varnish-tracer: cannot start {}: {err}", cli.varnishncsa);
-                    child::stop(&slot);
-                    return ExitCode::from(2);
+                ) {
+                    Ok(thread) => Some(thread),
+                    Err(err) => {
+                        eprintln!("varnish-tracer: cannot start {}: {err}", cli.varnishncsa);
+                        child::stop(&slot);
+                        return ExitCode::from(2);
+                    }
                 }
-            },
-        };
-        if shutdown.get().is_some() {
-            child::stop(&red_slot);
-        }
-        let stderr = spawned.stderr.take().expect("stderr is piped");
-        let stderr_counters = counters.clone();
-        let stderr_thread = std::thread::spawn(move || {
-            ncsa::forward_stderr(BufReader::new(stderr), &stderr_counters);
-        });
-        let stdout = spawned.stdout.take().expect("stdout is piped");
-        pump(BufReader::new(stdout), &tx, &counters, cli.include_query);
-        // A read error or a dead exporter ends the pump while varnishncsa may still be running
-        child_status = Some(match spawned.try_wait() {
-            Ok(Some(status)) => Ok(status),
-            Ok(None) => {
-                child::stop(&slot);
-                spawned.wait()
             }
-            Err(err) => Err(err),
-        });
-        child.mark_reaped();
-        let _ = stderr_thread.join();
+        };
+        loop {
+            let stderr = spawned.stderr.take().expect("stderr is piped");
+            let stderr_counters = counters.clone();
+            let stderr_thread = std::thread::spawn(move || {
+                ncsa::forward_stderr(BufReader::new(stderr), &stderr_counters);
+            });
+            let stdout = spawned.stdout.take().expect("stdout is piped");
+            let eof = pump(BufReader::new(stdout), &tx, &counters, cli.include_query);
+            // A read error or a dead exporter ends the pump while varnishncsa may still be running
+            let status = match spawned.try_wait() {
+                Ok(Some(status)) => Ok(status),
+                Ok(None) => {
+                    child::stop(&slot);
+                    spawned.wait()
+                }
+                Err(err) => Err(err),
+            };
+            child.mark_reaped();
+            let _ = stderr_thread.join();
+            if eof && !stopping.load(Relaxed) && restartable(&status, started, &shutdown) {
+                counters.ncsa_restarts.fetch_add(1, Relaxed);
+                eprintln!("varnish-tracer: varnishncsa exited with code 0, starting it again");
+                match ncsa::spawn(&cli.varnishncsa, &cli.instance, &key) {
+                    Ok(c) => {
+                        spawned = c;
+                        started = Instant::now();
+                        child = track(&spawned, &slot, &shutdown, &stopping);
+                        continue;
+                    }
+                    Err(err) => {
+                        eprintln!("varnish-tracer: cannot start {}: {err}", cli.varnishncsa)
+                    }
+                }
+            }
+            child_status = Some(status);
+            break;
+        }
         stop_requested = shutdown.get().is_some();
         // Nothing is read any more, so the queued spans get the same bounded, retry-free flush as on a signal
         let _ = shutdown.set(Instant::now());
@@ -165,7 +184,7 @@ fn main() -> ExitCode {
             let _ = thread.join();
         }
     } else {
-        pump(
+        let _ = pump(
             BufReader::new(std::io::stdin().lock()),
             &tx,
             &counters,
@@ -228,52 +247,107 @@ fn install_signal_handler(shutdown: Arc<Shutdown>, slots: Vec<child::Slot>) {
     });
 }
 
-/// Feeds the request metrics from the second varnishncsa; when it exits on its own, the main one is stopped too,
-/// so the process ends with a failure instead of serving frozen metrics.
+/// Publishes a freshly spawned child to the signal handler; a shutdown or stop requested before that reaches it too.
+fn track(
+    spawned: &std::process::Child,
+    slot: &child::Slot,
+    shutdown: &Shutdown,
+    stopping: &AtomicBool,
+) -> Arc<child::Child> {
+    let child = Arc::new(child::Child::new(spawned.id()));
+    slot.set(child.clone());
+    if shutdown.get().is_some() || stopping.load(Relaxed) {
+        child::stop(slot);
+    }
+    child
+}
+
+/// Whether an exited `varnishncsa` is started again: it exited with code 0, after `RESTART_MIN_UPTIME`, unasked.
+fn restartable(status: &io::Result<ExitStatus>, started: Instant, shutdown: &Shutdown) -> bool {
+    shutdown.get().is_none()
+        && started.elapsed() >= RESTART_MIN_UPTIME
+        && status.as_ref().is_ok_and(ExitStatus::success)
+}
+
+/// Feeds the request metrics from the second varnishncsa, started with `start` and again after a restartable exit;
+/// any other exit stops the main one too, so the process ends with a failure instead of serving frozen metrics.
 fn start_red(
-    mut spawned: std::process::Child,
+    start: impl Fn() -> io::Result<std::process::Child> + Send + 'static,
     red: Arc<red::Red>,
     red_slot: &child::Slot,
     stopping: Arc<AtomicBool>,
     shutdown: Arc<Shutdown>,
     main_slot: child::Slot,
     counters: Arc<Counters>,
-) -> std::thread::JoinHandle<()> {
-    let red_child = Arc::new(child::Child::new(spawned.id()));
-    let _ = red_slot.set(red_child.clone());
-    let stderr = spawned.stderr.take().expect("stderr is piped");
-    let stdout = spawned.stdout.take().expect("stdout is piped");
-    std::thread::spawn(move || {
-        let stderr_thread = std::thread::spawn(move || {
-            ncsa::forward_stderr(BufReader::new(stderr), &counters);
-        });
-        red::pump(BufReader::new(stdout), &red);
-        let status = spawned.wait();
-        red_child.mark_reaped();
-        let _ = stderr_thread.join();
-        if !stopping.load(Relaxed) && shutdown.get().is_none() {
-            match status {
-                Ok(status) => eprintln!("varnish-tracer: request varnishncsa exited: {status}"),
-                Err(err) => {
-                    eprintln!("varnish-tracer: waiting for the request varnishncsa failed: {err}")
+) -> io::Result<std::thread::JoinHandle<()>> {
+    let mut spawned = start()?;
+    let red_slot = red_slot.clone();
+    Ok(std::thread::spawn(move || {
+        loop {
+            let started = Instant::now();
+            let red_child = track(&spawned, &red_slot, &shutdown, &stopping);
+            let stderr = spawned.stderr.take().expect("stderr is piped");
+            let stdout = spawned.stdout.take().expect("stdout is piped");
+            let stderr_counters = counters.clone();
+            let stderr_thread = std::thread::spawn(move || {
+                ncsa::forward_stderr(BufReader::new(stderr), &stderr_counters);
+            });
+            let eof = red::pump(BufReader::new(stdout), &red);
+            // A read error ends the pump while varnishncsa may still be running
+            let status = match spawned.try_wait() {
+                Ok(Some(status)) => Ok(status),
+                Ok(None) => {
+                    child::stop(&red_slot);
+                    spawned.wait()
+                }
+                Err(err) => Err(err),
+            };
+            red_child.mark_reaped();
+            let _ = stderr_thread.join();
+            if stopping.load(Relaxed) || shutdown.get().is_some() {
+                return;
+            }
+            if eof && restartable(&status, started, &shutdown) {
+                counters.ncsa_restarts.fetch_add(1, Relaxed);
+                eprintln!(
+                    "varnish-tracer: request varnishncsa exited with code 0, starting it again"
+                );
+                match start() {
+                    Ok(c) => {
+                        spawned = c;
+                        continue;
+                    }
+                    Err(err) => {
+                        eprintln!("varnish-tracer: cannot start the request varnishncsa: {err}")
+                    }
+                }
+            } else {
+                match status {
+                    Ok(status) => eprintln!("varnish-tracer: request varnishncsa exited: {status}"),
+                    Err(err) => eprintln!(
+                        "varnish-tracer: waiting for the request varnishncsa failed: {err}"
+                    ),
                 }
             }
+            // Set before the stop, so a main varnishncsa that is being started again is stopped by `track`
+            stopping.store(true, Relaxed);
             child::stop(&main_slot);
+            return;
         }
-    })
+    }))
 }
 
-/// Reads JSON lines until EOF, queueing spans without ever blocking.
+/// Reads JSON lines until EOF, queueing spans without ever blocking; true when it stopped at EOF.
 fn pump(
     mut reader: impl BufRead,
     tx: &SyncSender<otlp::Span>,
     counters: &Counters,
     include_query: bool,
-) {
+) -> bool {
     let mut line = Vec::new();
     loop {
         match ncsa::read_line(&mut reader, &mut line) {
-            Ok(Line::Eof) => return,
+            Ok(Line::Eof) => return true,
             Ok(Line::Complete) => {}
             Ok(Line::TooLong) => {
                 counters.malformed.fetch_add(1, Relaxed);
@@ -281,7 +355,7 @@ fn pump(
             }
             Err(err) => {
                 eprintln!("varnish-tracer: read error: {err}");
-                return;
+                return false;
             }
         }
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -301,7 +375,7 @@ fn pump(
             }
             Err(TrySendError::Disconnected(_)) => {
                 counters.queued.fetch_sub(1, Relaxed);
-                return;
+                return false;
             }
         }
     }
